@@ -33,9 +33,6 @@ st.set_page_config(
 
 inject_css()
 
-MAX_PROFILE_CHARS = 20_000
-
-
 @st.cache_resource(show_spinner=False)
 def _get_analyzer(settings: Settings) -> VacancyAnalyzer:
     return VacancyAnalyzer(settings)
@@ -147,7 +144,9 @@ def _render_analyze_tab(settings: Settings) -> None:
             key="candidate_profile_input",
             label_visibility="collapsed",
         )
-        st.caption(f"{len(candidate_profile):,} / {MAX_PROFILE_CHARS:,} символов")
+        st.caption(
+            f"{len(candidate_profile):,} / {settings.max_profile_chars:,} символов"
+        )
 
     analyze_clicked = st.button(
         "🚀 Анализировать вакансию",
@@ -162,10 +161,10 @@ def _render_analyze_tab(settings: Settings) -> None:
         if not settings.api_key_configured:
             st.error("Не задан OPENAI_API_KEY. Добавьте ключ в .env и перезапустите приложение.")
             return
-        if len(candidate_profile) > MAX_PROFILE_CHARS:
+        if len(candidate_profile) > settings.max_profile_chars:
             st.error(
                 f"Профиль кандидата слишком длинный: {len(candidate_profile):,} символов. "
-                f"Максимум — {MAX_PROFILE_CHARS:,}."
+                f"Максимум — {settings.max_profile_chars:,}."
             )
             return
 
@@ -178,7 +177,7 @@ def _render_analyze_tab(settings: Settings) -> None:
                 if mode == "📎 Загрузить файл":
                     if uploaded is None:
                         raise InputValidationError("Файл не выбран. Загрузите описание вакансии.")
-                    if len(candidate_profile) > MAX_PROFILE_CHARS:
+                    if len(candidate_profile) > settings.max_profile_chars:
                         raise InputValidationError("Профиль кандидата слишком длинный.")
 
                 st.write("2/6 · Извлечение текста…")
@@ -196,12 +195,18 @@ def _render_analyze_tab(settings: Settings) -> None:
                     text = validate_vacancy_text(vacancy_text, settings)
                     st.write(f"Текст проверен: {len(text):,} символов")
 
-                st.write(f"3/6 · Анализ через LangChain → {settings.openai_model}…")
+                st.write(
+                    "3/6 · LangChain pipeline: факты + оценка → LLM-ревью → "
+                    f"исправление при необходимости ({settings.openai_model})…"
+                )
                 run = _get_analyzer(settings).analyze(
                     text, candidate_profile.strip()
                 )
 
-                st.write(f"4/6 · Валидация структуры: {len(run.warnings)} замечаний…")
+                st.write(
+                    f"4/6 · Валидация структуры: {len(run.warnings)} замечаний, "
+                    f"LLM-вызовов: {run.llm_calls}…"
+                )
                 record = AnalysisRecord(
                     model=settings.openai_model,
                     source_type=source_type,
@@ -211,6 +216,11 @@ def _render_analyze_tab(settings: Settings) -> None:
                     completion_tokens=run.completion_tokens,
                     repaired=run.repaired,
                     warnings=run.warnings,
+                    stages=run.stages,
+                    review_summary=run.review_summary,
+                    review_issues=run.review_issues,
+                    review_confidence=run.review_confidence,
+                    llm_calls=run.llm_calls,
                     analysis=run.analysis,
                     source_text=text,
                 )
@@ -345,32 +355,45 @@ def _render_about_tab(settings: Settings) -> None:
       ↓
 extractors.py  — извлечение .txt/.md/.pdf/.docx + проверка размера и кодировки
       ↓
-validation.py  — проверка длины, «похожести» на вакансию
-      ↓
-LangChain: ChatPromptTemplate | ChatOpenAI.with_structured_output(VacancyAnalysis)
-      ↓
-validation.py  — Pydantic-схема, диапазоны оценок, зарплата, дубликаты, противоречия
+LangChain LCEL pipeline:
+  prepare
+    ├── facts_chain ────────┐
+    └── assessment_chain ───┤ параллельно
+                            ↓
+  merge + нормализация
+    ↓
+  rescue (RunnableBranch, если парсинг не удался)
+    ↓
+  LLM-ревью (QualityReview)
+    ↓
+  repair (RunnableBranch, если есть замечания)
+    ↓
+  финальная валидация
       ↓
 SQLite (data/analyses.db) + JSON/Markdown-экспорт
       ↓
 Streamlit-отчёт
 ```
 
-**Структурированный ответ.** Модель возвращает не свободный текст, а объект
-`VacancyAnalysis` по Pydantic-схеме: название, компания, зарплата, требования,
-обязанности, риски, оценки и рекомендация.
+**Структурированный ответ.** Модель не пишет свободный текст: каждая цепочка
+возвращает Pydantic-объект — `VacancyFacts`, `VacancyAssessment`, `QualityReview`
+и итоговую `VacancyAnalysis`.
 
-**Проверка данных.** После ответа LLM приложение:
+**LLM-ревью.** Отдельная цепочка проверяет, что факты и суммы есть в тексте,
+нет выдуманных технологий и льгот, а оценки не противоречат рекомендации.
+При существенных проблемах `RunnableBranch` запускает repair-цепочку.
+
+**Детерминированная проверка.** После LLM приложение:
 - валидирует типы и обязательные поля через Pydantic;
 - ограничивает оценки диапазоном 0–100;
 - проверяет, что нижняя граница зарплаты не больше верхней;
 - сверяет суммы зарплаты с исходным текстом;
 - убирает дубликаты и пересечения must_have / nice_to_have;
 - проверяет согласованность рекомендации и оценок;
-- при критических пробелах делает один повторный проход с просьбой исправить ответ.
+- при сбое структурированного ответа запускает rescue-цепочку.
 
-Все замечания видны в отчёте в блоке «Проверка данных», поэтому результат не
-выглядит «магическим» — видно, что именно проверила система.
+Все замечания и шаги пайплайна видны в отчёте, поэтому результат не выглядит
+«магическим» — видно, что именно проверила система.
         """
     )
 
@@ -383,6 +406,7 @@ Streamlit-отчёт
             {"Переменная": "OPENAI_TEMPERATURE", "Обязательно": "нет", "Назначение": "Температура, по умолчанию 0.1"},
             {"Переменная": "MAX_INPUT_CHARS", "Обязательно": "нет", "Назначение": "Лимит текста, по умолчанию 50 000"},
             {"Переменная": "MAX_FILE_SIZE_MB", "Обязательно": "нет", "Назначение": "Лимит файла, по умолчанию 10 МБ"},
+            {"Переменная": "MAX_PROFILE_CHARS", "Обязательно": "нет", "Назначение": "Лимит профиля, по умолчанию 20 000"},
             {"Переменная": "DATA_DIR", "Обязательно": "нет", "Назначение": "Папка для SQLite, по умолчанию data/"},
         ]
     )
@@ -396,7 +420,7 @@ Streamlit-отчёт
 - История и исходные тексты хранятся локально в `data/analyses.db` и не отправляются никуда, кроме OpenAI.
         """
     )
-    st.caption(f"Версия 1.0.0 · модель `{settings.openai_model}` · Python + Streamlit + LangChain")
+    st.caption(f"Версия 1.1.0 · модель `{settings.openai_model}` · Python + Streamlit + LangChain")
 
 
 def main() -> None:

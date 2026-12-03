@@ -177,6 +177,13 @@ def record_to_markdown(record: AnalysisRecord) -> str:
 
 {analysis.reasoning or "_Модель не привела обоснование._"}
 
+## LangChain-пайплайн
+
+{_bullets(record.stages, "Нет данных")}
+**LLM-вызовов:** {record.llm_calls}
+**Итог LLM-ревью:** {record.review_summary or "—"}
+**Замечаний ревью:** {record.review_issues} (уверенность {record.review_confidence:.0%})
+
 ## Проверка данных
 
 {warnings}
@@ -187,6 +194,7 @@ def record_to_markdown(record: AnalysisRecord) -> str:
 - **Модель:** {record.model}
 - **Источник:** {record.source_type} / {record.source_name or "—"}
 - **Время анализа:** {record.duration_sec} с
+- **LLM-вызовов:** {record.llm_calls}
 - **Токены:** {record.prompt_tokens} + {record.completion_tokens}
 - **Повторный проход:** {"да" if record.repaired else "нет"}
 

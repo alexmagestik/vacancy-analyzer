@@ -48,6 +48,7 @@ class Settings:
     max_file_size_mb: int
     data_dir: Path
     db_path: Path
+    max_profile_chars: int = 20_000
 
     @property
     def api_key_configured(self) -> bool:
@@ -75,4 +76,5 @@ def get_settings() -> Settings:
         max_file_size_mb=_env_int("MAX_FILE_SIZE_MB", 10, minimum=1),
         data_dir=data_dir,
         db_path=data_dir / "analyses.db",
+        max_profile_chars=_env_int("MAX_PROFILE_CHARS", 20_000, minimum=100),
     )

@@ -241,6 +241,23 @@ def render_report(record: AnalysisRecord, *, key_prefix: str = "current") -> Non
     with st.expander("🧠 Обоснование модели"):
         st.write(analysis.reasoning or "Обоснование не приведено.")
 
+    with st.expander("🔗 LangChain-пайплайн"):
+        st.caption(
+            f"LLM-вызовов: {record.llm_calls} · шагов: {len(record.stages)}"
+        )
+        if record.stages:
+            for index, stage in enumerate(record.stages, 1):
+                st.markdown(f"{index}. {stage}")
+        else:
+            st.caption("Данные о шагах пайплайна не сохранены.")
+        if record.review_summary:
+            st.markdown(f"**Итог LLM-ревью:** {record.review_summary}")
+        if record.review_issues:
+            st.caption(
+                f"Замечаний ревью: {record.review_issues} · "
+                f"уверенность ревью: {record.review_confidence:.0%}"
+            )
+
     with st.expander(
         f"🛡 Проверка данных — {len(record.warnings)} замечаний"
         if record.warnings
@@ -282,6 +299,7 @@ def render_report(record: AnalysisRecord, *, key_prefix: str = "current") -> Non
         st.markdown(
             f'<div class="va-meta">ID {record.id} · {record.created_at} · '
             f"{html.escape(record.model)} · {record.duration_sec} с · "
+            f"LLM-вызовов: {record.llm_calls} · "
             f"токены {record.prompt_tokens} + {record.completion_tokens} · "
             f"повторный проход: {'да' if record.repaired else 'нет'}</div>",
             unsafe_allow_html=True,
